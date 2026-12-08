@@ -1,0 +1,23 @@
+# Development services for the Central Manager (control_plane).
+#   docker compose -f deploy/dev/docker-compose.yml up -d
+# The node agent (service_manager) does NOT need any of this: it uses SQLite.
+name: usm-dev
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: usm
+      POSTGRES_PASSWORD: usm-dev-password   # development only
+      POSTGRES_DB: usm_central
+    ports:
+      - "127.0.0.1:55432:5432"   # not 5432: avoids clashing with a locally installed Postgres
+    volumes:
+      - usm-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U usm -d usm_central"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  usm-pg:

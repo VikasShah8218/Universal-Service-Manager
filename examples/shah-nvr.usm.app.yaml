@@ -1,0 +1,72 @@
+# Shah-NVR as a v3 application (deployed by the Central Manager).
+# Compare with shah-nvr.usm.yaml (a local project for one machine).
+#
+#   usm deploy -f examples/shah-nvr.usm.app.yaml --env prod      (from milestone M7)
+
+apiVersion: usm/v3
+application: shah-nvr
+description: NVR platform - central manager, media nodes and the web client
+
+defaults:
+  env:
+    TZ: Asia/Kolkata
+    PYTHONUTF8: "1"
+  restart_policy: { mode: on_failure, max: 5, window_s: 600 }
+
+components:
+  - id: central-manager
+    source:
+      type: git
+      repo: https://github.com/example/shah-nvr.git
+      ref: main
+      subdir: central_manager
+    runtime:
+      type: python
+      version: "3.13"
+      deps: requirements.txt
+    command: ["python", "main.py"]
+    trains:
+      install:
+        - ["python", "-m", "aerich", "upgrade"]
+      pre_start:
+        - run: ["python", "-c", "import sys; print('pre-start check', sys.version)"]
+          timeout_s: 30
+    env:
+      DATABASE_URL: "${secret:shah-nvr/database_url}"
+    ports: [{ name: http, port: 8000 }]
+    readiness: { type: http, url: "http://127.0.0.1:8000/", timeout_s: 60 }
+    health_checks:
+      - { type: http, url: "http://127.0.0.1:8000/", interval_s: 10, failures: 3 }
+    placement:
+      replicas: 1
+      constraints: ["os == windows", "label.role == nvr"]
+
+  - id: media-node
+    source:
+      type: docker_image
+      image: docker.io/example/media-node:1.8.2
+      registry_auth: "${secret:dockerhub}"
+    env:
+      CENTRAL_URL: "http://central-manager:8000"
+    files:
+      - path: /app/config.yaml
+        from: ./deploy/media-node.yaml
+    volumes:
+      - { name: recordings, target: /data }
+    ports: [{ name: rtsp, port: 7100, publish: 7100 }]
+    depends_on: [central-manager]
+    readiness: { type: tcp, port: 7100, timeout_s: 60 }
+    placement:
+      replicas: per_node
+      constraints: ["label.role == media", "executor == docker"]
+
+  - id: nvr-client
+    source:
+      type: directory
+      path: "D:/Drive-1/Shah-Secret-Project/Shah-NVR/nvr_client"
+    runtime: { type: node }
+    command: ["npm", "run", "dev"]
+    depends_on: [central-manager]
+    readiness: { type: tcp, port: 5180, timeout_s: 60 }
+    placement:
+      pinned: [shah-ho-1]

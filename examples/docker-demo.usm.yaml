@@ -1,0 +1,45 @@
+# Docker test project for USM (works today, before the native Docker executor).
+#
+# USM supervises the `docker run` command (kept in the foreground). Trains pull the
+# image before each start and stop/remove the container on stop.
+#
+# Needs: Docker Desktop running on the node.
+#   py cli.py import ..\examples\docker-demo.usm.yaml        (or --node <name> import ...)
+#   py cli.py up docker-demo --wait
+#   open http://127.0.0.1:8088
+#   py cli.py logs docker-demo web -f
+#   py cli.py down docker-demo
+
+id: docker-demo
+name: Docker demo (nginx)
+autostart: false
+cwd: "D:/Drive-1/Shah-Secret-Project/Universal-Service-Monitor/examples"   # change to your folder
+
+services:
+  - id: web
+    command: [docker, run, --rm, --name, usm-web,
+              -p, "8088:80",
+              -e, "APP_ENV=dev",                 # env vars: one -e per variable (or --env-file .env)
+              # -v, "D:/my-site:/usr/share/nginx/html:ro",   # files: mount a folder
+              "nginx:alpine"]                    # any Docker Hub / registry image
+    trains:
+      pre_start:
+        - name: pull image
+          run: [docker, pull, "nginx:alpine"]
+          timeout_s: 600
+        - name: remove old container
+          run: [docker, rm, -f, usm-web]
+          continue_on_error: true                # fine if it does not exist
+      pre_stop:
+        - name: stop container
+          run: [docker, stop, -t, "10", usm-web]
+          continue_on_error: true
+    readiness:
+      type: http
+      url: "http://127.0.0.1:8088/"
+      timeout_s: 120
+    health_checks:
+      - type: http
+        url: "http://127.0.0.1:8088/"
+        interval_s: 10
+        failures: 3

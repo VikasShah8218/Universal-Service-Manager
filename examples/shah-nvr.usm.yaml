@@ -29,6 +29,17 @@ services:
         url: "http://127.0.0.1:8000/"
         interval_s: 10
         failures: 3
+    # Command trains (optional). pre_start runs before EVERY start, also after a crash.
+    # trains:
+    #   install:                       # once, and again whenever this list/command/cwd changes
+    #     - ["C:/Users/Mr. Shah/Envs/nvr/Scripts/python.exe", "-m", "pip", "install", "-r", "requirements.txt"]
+    #   pre_start:
+    #     - run: ["C:/Users/Mr. Shah/Envs/nvr/Scripts/python.exe", "-m", "aerich", "upgrade"]
+    #       timeout_s: 120
+    #       retries: 2
+    # actions:                          # run on demand: usm run shah-nvr central-manager clear-cache
+    #   clear-cache:
+    #     - ["C:/Users/Mr. Shah/Envs/nvr/Scripts/python.exe", "scripts/clear_cache.py"]
 
   # 2. (nvr) ...\media_node> py main.py
   - id: media-node
