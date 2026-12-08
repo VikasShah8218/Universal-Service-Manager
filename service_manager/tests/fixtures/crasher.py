@@ -1,5 +1,8 @@
 """Exits with --code after --after seconds."""
-import argparse, sys, time
+import argparse
+import sys
+import time
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--after", type=float, default=0.2)
 ap.add_argument("--code", type=int, default=1)

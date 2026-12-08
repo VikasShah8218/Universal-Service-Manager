@@ -1,24 +1,33 @@
-"""`usm` command line: talk to the running service manager over its local API.
+"""`usm` command line.
 
-Run:  py cli.py status      (or usm.cmd status)
+Local node:      py cli.py status                     (talks to the agent on this machine)
+Central Manager: py cli.py login --server http://central:7400
+                 py cli.py nodes
+                 py cli.py --node shah-ho-1 status     (any command, on a remote node via central)
+Enroll a node:   py cli.py enroll --server http://central:7400 --token enr_...   (run on the node)
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
+import json
+import os
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import yaml
 
-from settings.settings import Settings, settings as app_settings
+from settings.settings import Settings
+from settings.settings import settings as app_settings
 
 STATE_COLORS = {
     "HEALTHY": "32", "RUNNING": "32", "COMPLETED": "32",
-    "STARTING": "36", "WAITING_DEPS": "36", "TRANSITIONING": "36", "STOPPING": "36",
+    "STARTING": "36", "WAITING_DEPS": "36", "PREPARING": "36", "online": "32", "stale": "33", "offline": "90", "TRANSITIONING": "36", "STOPPING": "36",
     "UNHEALTHY": "33", "BACKOFF": "33", "DEGRADED": "33", "BLOCKED": "33",
     "FAILED": "31",
     "STOPPED": "90", "EXITED": "90",
@@ -52,9 +61,44 @@ def fmt_uptime(sec: float | None) -> str:
     return f"{s}s"
 
 
+CENTRAL_LOGIN = Path(os.environ.get("USM_CONFIG_DIR", Path.home() / ".usm")) / "central.json"
+
+
+def load_login() -> dict | None:
+    try:
+        return json.loads(CENTRAL_LOGIN.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def save_login(data: dict) -> None:
+    CENTRAL_LOGIN.parent.mkdir(parents=True, exist_ok=True)
+    CENTRAL_LOGIN.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    if os.name == "posix":
+        os.chmod(CENTRAL_LOGIN, 0o600)
+
+
+def central_http() -> tuple[httpx.Client, dict]:
+    login = load_login()
+    if not login:
+        raise CliError("not logged in to a Central Manager. Run: usm login --server http://<central>:7400")
+    http = httpx.Client(base_url=login["server"], headers={"Authorization": f"Bearer {login['token']}"},
+                        timeout=60, trust_env=False)
+    return http, login
+
+
 class Client:
-    def __init__(self, settings: Settings):
+    """Talks to the local agent, or (node=...) to a remote agent through the Central Manager."""
+
+    def __init__(self, settings: Settings, node: str | None = None):
         self.settings = settings
+        self.prefix: str | None = None
+        if node:
+            self.http, login = central_http()
+            self.prefix = f"/api/v1/nodes/{quote(node, safe='')}/agent/"
+            self.where = f"node '{node}' via {login['server']}"
+            return
+        self.where = f"the service manager at {settings.base_url}"
         token = settings.read_token()
         if not token:
             raise CliError(f"no token at {settings.token_path}. Is the service manager started? (run: py main.py)")
@@ -66,10 +110,13 @@ class Client:
         )
 
     def request(self, method: str, path: str, **kw):
+        if self.prefix and path.startswith("/api/v1/"):
+            path = self.prefix + path[len("/api/v1/"):]
         try:
             r = self.http.request(method, path, **kw)
         except httpx.ConnectError:
-            raise CliError(f"cannot reach the service manager at {self.settings.base_url} (start it with: py main.py)") from None
+            hint = "" if self.prefix else " (start it with: py main.py)"
+            raise CliError(f"cannot reach {self.where}{hint}") from None
         if r.status_code >= 400:
             try:
                 detail = r.json().get("detail")
@@ -184,12 +231,144 @@ def cmd_reset(c, a):
     print(f"reset {a.project}/{a.service}")
 
 
+def cmd_run(c: Client, a) -> None:
+    """Run a train stage (install, pre_start, ...) or a named action now."""
+    path = f"/api/v1/projects/{a.project}/services/{a.service}/trains/{a.name}/run"
+    print(f"running {a.name} for {a.project}/{a.service} ... (output: usm logs {a.project} {a.service})")
+    res = c.request("POST", path, timeout=None)
+    for st in res["steps"]:
+        if st["skipped"]:
+            mark = "skip"
+        else:
+            mark = "ok" if st["ok"] else "FAIL"
+        extra = "" if st["ok"] or st["skipped"] else f"  ({st['error']})"
+        tries = f" x{st['attempts']}" if st["attempts"] > 1 else ""
+        print(f"  [{mark:>4}] {st['step']}. {st['command']}  {st['duration_s']:.1f}s{tries}{extra}")
+    if not res["ok"]:
+        raise CliError(res["error"] or f"{a.name} failed")
+    print(f"{a.name}: ok")
+
+
+def cmd_trains(c: Client, a) -> None:
+    runs = c.request("GET", f"/api/v1/projects/{a.project}/services/{a.service}/trains/runs",
+                     params={"limit": a.limit})
+    if not runs:
+        print("no train runs yet")
+        return
+    for r in reversed(runs):
+        ts = datetime.fromisoformat(r["started_at"]).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        result = "ok" if r["ok"] else f"FAIL {r['error'] or ''}"
+        attempt = f" (attempt {r['attempt']})" if r["attempt"] > 1 else ""
+        print(f"{ts}  {r['name']:<12} {r['reason']:<8} {r['step']}/{r['steps']}  {r['command'][:60]}  "
+              f"{r['duration_s']:.1f}s{attempt}  {result}")
+
+
+# --------------------------------------------------------------------------- central manager
+
+
+def _central_request(http: httpx.Client, method: str, path: str, **kw):
+    try:
+        r = http.request(method, path, **kw)
+    except httpx.ConnectError:
+        raise CliError(f"cannot reach the Central Manager at {http.base_url}") from None
+    if r.status_code == 401:
+        raise CliError("central session expired: run usm login again")
+    if r.status_code >= 400:
+        try:
+            detail = r.json().get("detail")
+        except ValueError:
+            detail = r.text
+        raise CliError(f"{detail} (HTTP {r.status_code})")
+    return None if r.status_code == 204 else r.json()
+
+
+def cmd_login(_c, a) -> None:
+    server = a.server.rstrip("/")
+    user = a.user or input("username: ")
+    password = os.environ.get("USM_PASSWORD") or getpass.getpass(f"password for {user}@{server}: ")
+    with httpx.Client(base_url=server, timeout=20, trust_env=False) as http:
+        data = _central_request(http, "POST", "/api/v1/auth/login", json={"username": user, "password": password})
+    save_login({"server": server, "token": data["token"], "username": user, "expires_at": data["expires_at"]})
+    print(f"logged in to {server} as {user}" + (" (admin)" if data["user"]["is_admin"] else " (read-only)"))
+
+
+def cmd_logout(_c, a) -> None:
+    login = load_login()
+    if not login:
+        print("not logged in")
+        return
+    http, _ = central_http()
+    try:
+        _central_request(http, "POST", "/api/v1/auth/logout")
+    except CliError:
+        pass
+    CENTRAL_LOGIN.unlink(missing_ok=True)
+    print(f"logged out of {login['server']}")
+
+
+def cmd_nodes(_c, a) -> None:
+    http, login = central_http()
+    nodes = _central_request(http, "GET", "/api/v1/nodes")
+    if not nodes:
+        print(f"no nodes at {login['server']}. Add one: usm enroll-token, then run the printed command on the node")
+        return
+    rows = [("NODE", "STATUS", "OS", "AGENT", "CPU", "MEM", "SERVICES", "LAST SEEN")]
+    for n in nodes:
+        hb = n.get("heartbeat") or {}
+        cpu = f"{hb['cpu_percent']:.0f}%" if hb.get("cpu_percent") is not None else "-"
+        mem = f"{hb['memory_percent']:.0f}%" if hb.get("memory_percent") is not None else "-"
+        sv = n["services"]
+        svc = f"{sv['healthy']}/{sv['total']} ok" + (f", {sv['failing']} failing" if sv["failing"] else "")
+        seen = "now" if n["status"] == "online" else (
+            datetime.fromisoformat(n["last_seen_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+            if n["last_seen_at"] else "never")
+        rows.append((n["name"], n["status"], n["os"] or "-", n["agent_version"] or "-", cpu, mem, svc, seen))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for i, r in enumerate(rows):
+        cells = [r[j].ljust(widths[j]) for j in range(len(r))]
+        if i:
+            cells[1] = color(cells[1], r[1])
+        print("  ".join(cells).rstrip())
+
+
+def cmd_enroll_token(_c, a) -> None:
+    http, login = central_http()
+    labels = dict(kv.split("=", 1) for kv in a.label or [])
+    data = _central_request(http, "POST", "/api/v1/enrollment-tokens",
+                            json={"name": a.name, "labels": labels, "expires_hours": a.hours})
+    expires = datetime.fromisoformat(data["expires_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+    print(f"enrollment token (single use, valid until {expires}):\n  {data['token']}\n")
+    print("on the node (agent running), from its service_manager folder run:")
+    print(f"  py cli.py enroll --server {login['server']} --token {data['token']}")
+
+
+def cmd_enroll(c: Client, a) -> None:
+    data = c.request("POST", "/api/v1/central/enroll", json={"server": a.server, "token": a.token, "name": a.name})
+    print(f"enrolled as node '{data['name']}' at {data['server']} (connecting now; check with: usm central)")
+
+
+def cmd_unenroll(c: Client, a) -> None:
+    c.request("DELETE", "/api/v1/central")
+    print("disconnected from central and identity removed (services keep running)")
+
+
+def cmd_central(c: Client, a) -> None:
+    st = c.request("GET", "/api/v1/central")
+    if not st.get("enrolled"):
+        print("not enrolled to a Central Manager (usm enroll --server URL --token TOKEN)")
+        return
+    state = color("connected", "online") if st["connected"] else color("disconnected", "offline")
+    print(f"node '{st['name']}' ({st['node_id']}) -> {st['server']}: {state}")
+    if st.get("last_error") and not st["connected"]:
+        print(f"  last error: {st['last_error']}")
+
+
 def wait_settled(c: Client, project: str, timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         p = c.request("GET", f"/api/v1/projects/{project}")["status"]
         if p["state"] in ("RUNNING", "DEGRADED", "STOPPED") and not any(
-            s["state"] in ("STARTING", "WAITING_DEPS") for s in p["services"]
+            s["state"] in ("STARTING", "WAITING_DEPS", "PREPARING") for s in p["services"]
         ):
             break
         time.sleep(0.5)
@@ -260,7 +439,35 @@ def cmd_port(c: Client, a) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="usm", description="Universal Service Manager")
     p.add_argument("--version", action="version", version=f"usm {app_settings.VERSION}")
+    p.add_argument("-N", "--node", default=os.environ.get("USM_NODE"),
+                   help="run the command on this node through the Central Manager (see: usm login, usm nodes)")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    # central manager (client side)
+    s = sub.add_parser("login", help="log in to a Central Manager")
+    s.add_argument("--server", required=True, help="e.g. http://central:7400")
+    s.add_argument("-u", "--user")
+    s.set_defaults(fn=cmd_login, client=False)
+    s = sub.add_parser("logout", help="log out of the Central Manager")
+    s.set_defaults(fn=cmd_logout, client=False)
+    s = sub.add_parser("nodes", help="list the nodes of the Central Manager")
+    s.set_defaults(fn=cmd_nodes, client=False)
+    s = sub.add_parser("enroll-token", help="create a one-time token to add a node (admin)")
+    s.add_argument("--name", help="node name (default: its hostname)")
+    s.add_argument("--label", action="append", metavar="KEY=VALUE")
+    s.add_argument("--hours", type=float, help="validity (default 24)")
+    s.set_defaults(fn=cmd_enroll_token, client=False)
+
+    # central manager (node side: always the local agent)
+    s = sub.add_parser("enroll", help="connect THIS node to a Central Manager")
+    s.add_argument("--server", required=True)
+    s.add_argument("--token", required=True)
+    s.add_argument("--name")
+    s.set_defaults(fn=cmd_enroll, local=True)
+    s = sub.add_parser("unenroll", help="disconnect THIS node from its Central Manager")
+    s.set_defaults(fn=cmd_unenroll, local=True)
+    s = sub.add_parser("central", help="is THIS node connected to its Central Manager?")
+    s.set_defaults(fn=cmd_central, local=True)
 
     s = sub.add_parser("status", help="show projects and services")
     s.add_argument("project", nargs="?")
@@ -310,6 +517,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-n", "--lines", type=int, default=50)
     s.set_defaults(fn=cmd_events)
 
+    s = sub.add_parser("run", help="run a command train (install, pre_start, ...) or a named action now")
+    s.add_argument("project")
+    s.add_argument("service")
+    s.add_argument("name", help="train stage or action name")
+    s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("trains", help="recent command-train runs of a service")
+    s.add_argument("project")
+    s.add_argument("service")
+    s.add_argument("-n", "--limit", type=int, default=30)
+    s.set_defaults(fn=cmd_trains)
+
     s = sub.add_parser("rm", help="delete a project")
     s.add_argument("project")
     s.add_argument("-y", "--yes", action="store_true")
@@ -334,7 +553,10 @@ def main(argv: list[str] | None = None) -> int:
 
     args = build_parser().parse_args(argv)
     try:
-        args.fn(Client(app_settings), args)
+        client = None
+        if getattr(args, "client", True):
+            client = Client(app_settings, node=None if getattr(args, "local", False) else args.node)
+        args.fn(client, args)
     except CliError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

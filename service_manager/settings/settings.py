@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # Events kept in the database (older ones are pruned).
     EVENTS_KEEP: int = 50_000
 
+    # Central Manager link (enroll with: usm enroll --server URL --token TOKEN)
+    NODE_LABELS: dict[str, str] = {}  # e.g. NODE_LABELS={"role": "nvr", "site": "office"}
+    CENTRAL_RECONNECT_MAX_S: float = 30.0
+
     @property
     def db_url(self) -> str:
         if self.DATABASE_URL:

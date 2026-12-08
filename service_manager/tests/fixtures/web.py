@@ -1,6 +1,8 @@
 """HTTP server with /health. --delay before listening; --stop-after makes the
 server stop answering while the process stays alive (zombie app)."""
-import argparse, threading, time
+import argparse
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ap = argparse.ArgumentParser()

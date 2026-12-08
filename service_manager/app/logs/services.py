@@ -158,7 +158,7 @@ class LogTailer:
             self._offset = 0
         if size > self._offset:
             budget = MAX_PER_TICK
-            with open(self.path, "rb") as f:
+            with open(self.path, "rb") as f:  # noqa: ASYNC230 - small bounded read (MAX_PER_TICK) of a local file
                 f.seek(self._offset)
                 while budget > 0:
                     data = f.read(min(MAX_READ, budget))
@@ -196,4 +196,4 @@ class LogTailer:
     def write_marker(self, text: str) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.path, "ab") as f:
-            f.write(f"\n=== [usm] {text} ===\n".encode("utf-8"))
+            f.write(f"\n=== [usm] {text} ===\n".encode())

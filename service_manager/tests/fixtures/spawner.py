@@ -1,6 +1,11 @@
 """Spawns a grandchild (sleeper) and writes its pid to --pidfile, then sleeps.
 Simulates npm -> node -> vite trees."""
-import argparse, os, subprocess, sys, time
+import argparse
+import os
+import subprocess
+import sys
+import time
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--pidfile", required=True)
 ap.add_argument("--exit-parent", action="store_true", help="parent exits, orphaning the grandchild")

@@ -67,7 +67,7 @@ class ProcessHandle(ABC):
         threading.Thread(target=run, name=f"usm-wait-{self.pid}", daemon=True).start()
 
     async def _poll_waiter(self) -> None:
-        while self.is_alive():
+        while self.is_alive():  # noqa: ASYNC110 - adopted process is not our child: no exit event to wait on
             await asyncio.sleep(0.5)
         self._set_exit(self._adopted_exit_code())
 

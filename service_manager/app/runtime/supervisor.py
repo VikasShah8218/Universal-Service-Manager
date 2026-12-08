@@ -3,10 +3,18 @@
 `desired` (RUNNING/STOPPED) is what the user wants; `state` is what we observe.
 The lifecycle task reconciles the two:
 
-  WAITING_DEPS -> STARTING -> HEALTHY <-> UNHEALTHY
-        |            |           |
-     BLOCKED      (exit/timeout/unhealthy) -> BACKOFF -> (retry) ... -> FAILED
+  WAITING_DEPS -> PREPARING -> STARTING -> HEALTHY <-> UNHEALTHY
+        |          (trains)       |           |
+     BLOCKED            (train failed/exit/timeout/unhealthy) -> BACKOFF -> (retry) ... -> FAILED
   user stop -> STOPPING -> STOPPED   (never auto-restarted while desired=STOPPED)
+
+Command trains (usm_common.spec.Trains) run at fixed points:
+  install    before pre_start, once per change of the install train / command / cwd
+  pre_start  before EVERY spawn: manual start, restart, crash restart, boot
+  post_start after readiness passed (failure = failed start)
+  pre_stop   before a graceful stop of a live process
+  post_stop  after a stop requested by a user
+  on_failure when the service gives up (FAILED)
 """
 
 from __future__ import annotations
@@ -27,7 +35,10 @@ from app.processes.launch import ResolveError, build_launch, port_owner, service
 from app.projects.schemas import DependsOn, ServiceSpec
 from app.runtime import utils as store
 from app.runtime.schemas import ServiceState as State
+from app.trains.services import TrainResult, TrainRunner
 from settings.settings import settings
+from usm_common.hashing import spec_hash
+from usm_common.spec import TRAIN_STAGES
 from utilities.common import boot_clock, from_epoch, race
 
 if TYPE_CHECKING:
@@ -44,7 +55,7 @@ class SpawnError(Exception):
 
 
 class ServiceSupervisor:
-    def __init__(self, rt: "ProjectRuntime", spec: ServiceSpec, engine: "Engine"):
+    def __init__(self, rt: ProjectRuntime, spec: ServiceSpec, engine: Engine):
         self.rt = rt
         self.spec = spec
         self.engine = engine
@@ -65,6 +76,7 @@ class ServiceSupervisor:
         self.logs = LogBuffer(spec.log_policy.buffer_lines)
         self.tailer = LogTailer(self.log_path, self.logs, lambda: self.spec.log_policy)
         self._tail_task: asyncio.Task | None = None
+        self._reason = "manual"  # why the next spawn happens: manual | restart | crash | boot | deploy
 
     # ------------------------------------------------------------------ identity / reporting
     @property
@@ -136,11 +148,12 @@ class ServiceSupervisor:
     def busy(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    async def start(self, actor: str = "user") -> bool:
+    async def start(self, actor: str = "user", reason: str = "manual") -> bool:
         async with self._op_lock:
             await self._set_desired("RUNNING")
             if self.busy:
                 return False
+            self._reason = reason
             self._stop_event = asyncio.Event()
             self._attempts.clear()
             self.last_error = None
@@ -164,19 +177,23 @@ class ServiceSupervisor:
                 await self._set_desired("STOPPED")
             self._stop_event.set()
             task = self._task
+            was_running = self.handle is not None
             if self.handle is not None:
                 self._set_state(State.STOPPING, f"requested by {actor}")
                 await self._terminate(graceful=True)
             if task is not None and not task.done():
                 try:
                     await asyncio.wait_for(asyncio.shield(task), 10)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
             if self.handle is not None:  # spawned while we were stopping
                 await self._terminate(graceful=True)
             self._task = None
             self._set_state(State.STOPPED, f"stopped by {actor}")
+            if was_running and self.spec.trains.post_stop:
+                await self._run_train("post_stop", self.spec.trains.post_stop, reason="manual", state=None,
+                                      interruptible=False)
 
     async def kill(self, actor: str = "user") -> None:
         """Hard kill (no graceful phase). Restart policy still applies if desired=RUNNING."""
@@ -187,6 +204,11 @@ class ServiceSupervisor:
 
     # ------------------------------------------------------------------ lifecycle
     async def _lifecycle(self, adopted: ProcessHandle | None = None) -> None:
+        await self._lifecycle_loop(adopted)
+        if self.state == State.FAILED and not self._stop_event.is_set() and self.spec.trains.on_failure:
+            await self._run_train("on_failure", self.spec.trains.on_failure, reason=self._reason, state=None)
+
+    async def _lifecycle_loop(self, adopted: ProcessHandle | None = None) -> None:
         try:
             while not self._stop_event.is_set():
                 outcome: tuple | None
@@ -197,15 +219,30 @@ class ServiceSupervisor:
                 else:
                     if not await self._wait_deps():
                         return
-                    try:
-                        await self._spawn()
-                    except SpawnError as e:
-                        self.last_error = str(e)
-                        self._event("spawn_failed", str(e))
-                        outcome = ("spawn_error", str(e))
+                    train_error = await self._prepare()
+                    if self._stop_event.is_set():
+                        return
+                    if train_error:
+                        self.last_error = train_error
+                        outcome = ("train_failed", train_error)
                     else:
-                        self._set_state(State.STARTING, f"pid {self.handle.pid}")
-                        outcome, ready_msg = await self._await_ready()
+                        try:
+                            await self._spawn()
+                        except SpawnError as e:
+                            self.last_error = str(e)
+                            self._event("spawn_failed", str(e))
+                            outcome = ("spawn_error", str(e))
+                        else:
+                            self._set_state(State.STARTING, f"pid {self.handle.pid}")
+                            outcome, ready_msg = await self._await_ready()
+                            if outcome is None and self.spec.trains.post_start:
+                                res = await self._run_train("post_start", self.spec.trains.post_start,
+                                                            reason=self._reason, state=State.STARTING)
+                                if not res.ok:
+                                    if self._stop_event.is_set():
+                                        return
+                                    self.last_error = res.error
+                                    outcome = ("train_failed", res.error)
 
                 if outcome is None:
                     self._set_state(State.HEALTHY, ready_msg)
@@ -228,11 +265,12 @@ class ServiceSupervisor:
                 n = len(self._attempts)
                 delay = policy.backoff[min(n - 1, len(policy.backoff) - 1)]
                 self.restart_count += 1
+                self._reason = "crash"
                 self._set_state(State.BACKOFF, f"{desc}; restart #{n} in {delay:g}s")
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), delay)
                     return
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         except asyncio.CancelledError:
             raise
@@ -445,18 +483,21 @@ class ServiceSupervisor:
         if h is None:
             return
         policy = self.spec.stop_policy
+        if graceful and h.is_alive() and self.spec.trains.pre_stop:
+            await self._run_train("pre_stop", self.spec.trains.pre_stop, reason=self._reason,
+                                  state=State.STOPPING, interruptible=False)
         if graceful and policy.graceful and h.is_alive():
             sent = await asyncio.to_thread(h.request_graceful_stop)
             if sent:
                 try:
                     await asyncio.wait_for(h.wait(), policy.timeout_s)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     self._event("stop_timeout", f"did not exit within {policy.timeout_s:g}s; killing")
         # always sweep the tree: kills leftovers (e.g. vite after npm exited)
         await asyncio.to_thread(h.kill_tree)
         try:
             code = await asyncio.wait_for(h.wait(), 5)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             code = None
             self._event("kill_failed", f"pid {h.pid} still alive after kill")
         if self.last_exit_code is None:
@@ -464,3 +505,61 @@ class ServiceSupervisor:
         if self.handle is h:
             self.handle = None
             await store.clear_process(self.rt.id, self.id)
+
+    # ------------------------------------------------------------------ command trains
+    def _install_fingerprint(self) -> str:
+        sp = self.spec
+        return spec_hash(sp.trains.install, sp.command, sp.cwd, sp.env, sp.env_file, self.rt.spec.cwd)
+
+    async def _prepare(self) -> str | None:
+        """install (when its fingerprint changed) + pre_start. Returns an error message or None."""
+        trains = self.spec.trains
+        if trains.install:
+            key = f"install:{self.key}"
+            fingerprint = self._install_fingerprint()
+            if await store.get_system_value(key) != fingerprint:
+                res = await self._run_train("install", trains.install, reason=self._reason)
+                if not res.ok:
+                    return res.error
+                await store.set_system_value(key, fingerprint)
+        if trains.pre_start:
+            res = await self._run_train("pre_start", trains.pre_start, reason=self._reason)
+            if not res.ok:
+                return res.error
+        return None
+
+    def _train_runner(self, state: State | None) -> TrainRunner:
+        def progress(msg: str) -> None:
+            if state is not None:
+                self._set_state(state, msg)
+
+        def on_event(kind: str, message: str, level: str = "info", **data: Any) -> None:
+            self._event(kind, message, level=level, **data)
+
+        return TrainRunner(
+            project=self.rt.spec, service=self.spec, platform=self.engine.platform, log_path=self.log_path,
+            write_marker=self.tailer.write_marker, on_event=on_event, on_progress=progress,
+        )
+
+    async def _run_train(self, name: str, steps: list, reason: str, state: State | None = State.PREPARING,
+                         interruptible: bool = True) -> TrainResult:
+        runner = self._train_runner(state)
+        stop = self._stop_event if interruptible else asyncio.Event()
+        return await runner.run(name, steps, reason, stop_event=stop)
+
+    async def run_named(self, name: str, actor: str) -> TrainResult:
+        """Run a train stage or a named action on demand (operator / API)."""
+        if name in TRAIN_STAGES:
+            steps = self.spec.trains.stage(name)
+        elif name in self.spec.actions:
+            steps = self.spec.actions[name]
+        else:
+            known = [s for s in TRAIN_STAGES if self.spec.trains.stage(s)] + sorted(self.spec.actions)
+            raise KeyError(f"service '{self.key}' has no train or action '{name}' (has: {', '.join(known) or 'none'})")
+        if not steps:
+            raise KeyError(f"train '{name}' of service '{self.key}' is empty")
+        self._event("train_requested", f"{name} requested by {actor}", actor=actor)
+        result = await self._train_runner(None).run(name, steps, reason="manual", timeout_stage=name)
+        if name == "install" and result.ok:
+            await store.set_system_value(f"install:{self.key}", self._install_fingerprint())
+        return result

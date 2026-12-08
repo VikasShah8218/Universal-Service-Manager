@@ -1,8 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from utilities.graph import CycleError, dependencies_closure, dependents_closure, topo_layers
 from app.projects.schemas import ProjectSpec as Project
+from utilities.graph import CycleError, dependencies_closure, dependents_closure, topo_layers
 
 
 def make(services):

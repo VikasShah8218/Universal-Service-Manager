@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import socket
 
-
 from app.runtime.services import Engine
 from conftest import fixture_cmd, free_port, pid_alive, project, svc, wait_until
 
@@ -265,3 +264,49 @@ async def test_config_apply_restarts_only_changed(engine, tmp_path):
     assert engine.get_service("p", "a").handle.pid != pid_a
     assert engine.get_service("p", "b").handle.pid == pid_b
     assert state(engine, "p", "c") == "STOPPED"
+
+
+async def test_paths_with_spaces(engine, tmp_path):
+    """cwd, script path and env_file containing spaces (e.g. C:/Users/Mr_ Shah/...)."""
+    import shutil
+    import sys
+
+    from conftest import FIXTURES
+
+    work = tmp_path / "my project dir"
+    work.mkdir()
+    shutil.copy(FIXTURES / "sleeper.py", work / "sleep er.py")
+    (work / "my env.env").write_text("GREETING=hello world\n", encoding="utf-8")
+    port = free_port()
+    spec = project("p", [svc("web", [sys.executable, "sleep er.py", "--port", str(port)],
+                             cwd="my project dir", env_file="my env.env",  # relative to the service cwd
+                             readiness={"type": "tcp", "port": port, "timeout_s": 10})], tmp_path)
+    await engine.create_project(spec, "test")
+    await engine.project_action("p", "start", None, "test")
+    await wait_until(lambda: state(engine, "p", "web") == "HEALTHY", msg="HEALTHY")
+    await engine.project_action("p", "stop", None, "test")
+    assert state(engine, "p", "web") == "STOPPED"
+
+
+async def test_cmd_script_in_folder_with_spaces(engine, tmp_path):
+    """Windows .cmd/.bat go through cmd.exe, whose quoting is the usual source of trouble."""
+    import sys
+
+    import pytest
+
+    from conftest import FIXTURES
+
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    work = tmp_path / "dir with space"
+    work.mkdir()
+    port = free_port()
+    script = work / "run me.cmd"
+    script.write_text(f'@echo off\r\n"{sys.executable}" "{FIXTURES / "sleeper.py"}" --port %1\r\n', encoding="utf-8")
+    spec = project("p", [svc("cmd", [str(script), str(port)],
+                             readiness={"type": "tcp", "port": port, "timeout_s": 15})], tmp_path)
+    await engine.create_project(spec, "test")
+    await engine.project_action("p", "start", None, "test")
+    await wait_until(lambda: state(engine, "p", "cmd") == "HEALTHY", timeout=20, msg="HEALTHY")
+    await engine.project_action("p", "stop", None, "test")
+    assert state(engine, "p", "cmd") == "STOPPED"

@@ -4,6 +4,7 @@ APP_MODELS = [
     "app.projects.models",
     "app.runtime.models",
     "app.events.models",
+    "app.trains.models",
 ]
 
 # Used by both the application and Aerich (`aerich init -t database.config.TORTOISE_ORM`).

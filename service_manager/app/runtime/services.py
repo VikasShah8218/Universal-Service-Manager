@@ -31,7 +31,7 @@ logger = logging.getLogger("usm.runtime")
 class ProjectRuntime:
     """Dependency order, bulk start/stop and config changes for one project."""
 
-    def __init__(self, spec: ProjectSpec, engine: "Engine"):
+    def __init__(self, spec: ProjectSpec, engine: Engine):
         self.spec = spec
         self.engine = engine
         self.supervisors: dict[str, ServiceSupervisor] = {s.id: ServiceSupervisor(self, s, engine) for s in spec.services}
@@ -52,7 +52,8 @@ class ProjectRuntime:
         graph = self.spec.graph()
         return topo_layers({k: v for k, v in graph.items() if k in ids})
 
-    async def start(self, services: list[str] | None = None, actor: str = "user") -> list[str]:
+    async def start(self, services: list[str] | None = None, actor: str = "user",
+                    reason: str = "manual") -> list[str]:
         """Start services (default: all enabled) plus everything they depend on, in order."""
         targets = set(self._check(services)) if services else {s.id for s in self.spec.services if s.enabled}
         targets = dependencies_closure(self.spec.graph(), targets)
@@ -60,7 +61,7 @@ class ProjectRuntime:
         for layer in self._layers(targets):
             for sid in layer:
                 # each supervisor waits for its own deps; we only kick them off in order
-                await self.supervisors[sid].start(actor=actor)
+                await self.supervisors[sid].start(actor=actor, reason=reason)
                 started.append(sid)
         return started
 
@@ -75,7 +76,7 @@ class ProjectRuntime:
 
     async def restart(self, services: list[str] | None = None, actor: str = "user") -> None:
         await self.stop(services, actor=actor, persist=False)
-        await self.start(services, actor=actor)
+        await self.start(services, actor=actor, reason="restart")
 
     def state(self) -> ProjectState:
         states = {sup.state for sup in self.supervisors.values()}
@@ -83,7 +84,7 @@ class ProjectRuntime:
             return ProjectState.STOPPED
         if states & {State.FAILED, State.UNHEALTHY, State.BLOCKED, State.BACKOFF}:
             return ProjectState.DEGRADED
-        if states & {State.STARTING, State.WAITING_DEPS, State.STOPPING}:
+        if states & {State.STARTING, State.WAITING_DEPS, State.PREPARING, State.STOPPING}:
             return ProjectState.TRANSITIONING
         return ProjectState.RUNNING
 
@@ -205,19 +206,23 @@ class Engine:
             if to_start:
                 reason = "boot autostart" if fresh_boot else "restoring desired state"
                 recorder.record(rt.id, None, "recover", f"{reason}: starting {', '.join(to_start)}")
-                await rt.start(to_start, actor="system:recover")
+                await rt.start(to_start, actor="system:recover", reason="boot")
 
     # ------------------------------------------------------------------ change notification
     def notify(self) -> None:
         ev, self._changed = self._changed, asyncio.Event()
         ev.set()
 
+    def change_event(self) -> asyncio.Event:
+        """Set at the next change. Grab it BEFORE reading state so no change can slip through."""
+        return self._changed
+
     async def wait_change(self, timeout: float) -> bool:
         ev = self._changed
         try:
             await asyncio.wait_for(ev.wait(), timeout)
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     # ------------------------------------------------------------------ queries
@@ -226,6 +231,16 @@ class Engine:
         if rt is None:
             raise NotFoundError(f"project '{project_id}' not found")
         return rt
+
+    async def run_train(self, project_id: str, service_id: str, name: str, actor: str) -> dict[str, Any]:
+        sup = self.get_service(project_id, service_id)
+        try:
+            result = await sup.run_named(name, actor)
+        except KeyError as e:
+            raise NotFoundError(str(e.args[0])) from e
+        await audit(actor, "service.train", f"{sup.key}:{name}", outcome="ok" if result.ok else "failed",
+                    detail=result.error)
+        return result.as_dict()
 
     def get_service(self, project_id: str, service_id: str) -> ServiceSupervisor:
         sup = self.get(project_id).supervisors.get(service_id)

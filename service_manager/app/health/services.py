@@ -48,7 +48,7 @@ async def check(probe: Probe, ctx: ProbeContext) -> tuple[bool, str]:
             return hit, "log pattern matched" if hit else f"waiting for log /{probe.pattern}/"
         if probe.type == "delay":
             return ctx.is_alive(), "delay elapsed"
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return False, f"{probe.type} probe timed out after {probe.attempt_timeout_s}s"
     except (OSError, httpx.HTTPError) as e:
         return False, f"{probe.type} probe failed: {type(e).__name__}: {e}".rstrip(": ")

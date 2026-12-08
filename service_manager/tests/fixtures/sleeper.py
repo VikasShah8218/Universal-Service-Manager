@@ -1,7 +1,11 @@
 """Long-running service. Prints 'ready', optionally listens on --port.
 Exits 0 and prints 'graceful shutdown' on Ctrl+C / SIGTERM.
 --ignore-signals: refuses to stop gracefully (to test the kill fallback)."""
-import argparse, signal, socket, sys, time
+import argparse
+import signal
+import socket
+import sys
+import time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", type=int)

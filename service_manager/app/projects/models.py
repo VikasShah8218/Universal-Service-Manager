@@ -47,6 +47,8 @@ class Service(Model):
     restart_policy = fields.JSONField()
     stop_policy = fields.JSONField()
     log_policy = fields.JSONField()
+    trains = fields.JSONField(default=dict)  # usm_common.spec.Trains
+    actions = fields.JSONField(default=dict)  # named actions: {name: [TrainStep, ...]}
     created_at = fields.DatetimeField(auto_now_add=True)
     updated_at = fields.DatetimeField(auto_now=True)
 

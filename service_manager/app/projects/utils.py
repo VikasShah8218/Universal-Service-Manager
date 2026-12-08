@@ -7,7 +7,7 @@ from app.projects.schemas import ProjectSpec, ServiceSpec
 
 SERVICE_FIELDS = (
     "name", "enabled", "kind", "command", "shell", "cwd", "env", "env_file", "depends_on", "readiness",
-    "health_checks", "start_period_s", "restart_policy", "stop_policy", "log_policy",
+    "health_checks", "start_period_s", "restart_policy", "stop_policy", "log_policy", "trains", "actions",
 )
 
 

@@ -11,6 +11,7 @@ class ServiceState(str, Enum):
     STOPPED = "STOPPED"
     WAITING_DEPS = "WAITING_DEPS"
     BLOCKED = "BLOCKED"  # a dependency failed / is stopped
+    PREPARING = "PREPARING"  # running command trains (install / pre_start) before the spawn
     STARTING = "STARTING"
     HEALTHY = "HEALTHY"
     UNHEALTHY = "UNHEALTHY"

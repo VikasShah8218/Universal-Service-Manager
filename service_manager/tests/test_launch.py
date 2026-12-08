@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from app.projects.schemas import ProjectSpec as Project
 from app.processes.launch import (
     ResolveError,
     build_launch,
@@ -13,6 +12,7 @@ from app.processes.launch import (
     merge_env,
     service_local_ports,
 )
+from app.projects.schemas import ProjectSpec as Project
 
 WIN = sys.platform == "win32"
 
