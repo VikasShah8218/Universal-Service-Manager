@@ -1,4 +1,16 @@
-import { Activity, Folder, LayoutDashboard, Layers, Settings, Terminal, Wrench } from 'lucide-react'
+import {
+  Activity,
+  Folder,
+  LayoutDashboard,
+  Layers,
+  Server,
+  Settings,
+  Terminal,
+  Wrench,
+} from 'lucide-react'
+
+/** Shown only when signed in to a Central Manager. */
+export const centralNavigation = [{ to: '/nodes', label: 'Nodes', icon: Server }]
 
 export const navigation = [
   { to: '/', label: 'Overview', icon: LayoutDashboard },

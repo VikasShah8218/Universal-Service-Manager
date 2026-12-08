@@ -7,6 +7,7 @@ import { queryClient } from './queryClient'
 import { PreferencesProvider } from './PreferencesProvider'
 import { AuthProvider } from '@/features/login/AuthProvider'
 import { ProtectedRoute } from '@/features/login/ProtectedRoute'
+import { NodeRequired } from '@/features/login/NodeRequired'
 const LoginPage = lazy(() =>
   import('@/features/login/LoginPage').then((module) => ({ default: module.LoginPage })),
 )
@@ -39,6 +40,9 @@ const ToolsPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('@/pages/SettingsPage').then((module) => ({ default: module.SettingsPage })),
 )
+const NodesPage = lazy(() =>
+  import('@/pages/NodesPage').then((module) => ({ default: module.NodesPage })),
+)
 const NotFoundPage = lazy(() =>
   import('@/pages/NotFoundPage').then((module) => ({ default: module.NotFoundPage })),
 )
@@ -55,18 +59,21 @@ export function App() {
                   <Route path="/login" element={<LoginPage />} />
                   <Route element={<ProtectedRoute />}>
                     <Route element={<AppLayout />}>
-                      <Route index element={<OverviewPage />} />
-                      <Route path="projects" element={<ProjectsPage />} />
-                      <Route path="projects/:projectId" element={<ProjectDetailPage />} />
-                      <Route
-                        path="projects/:projectId/services/:serviceId"
-                        element={<ServiceDetailPage />}
-                      />
-                      <Route path="services" element={<ServicesPage />} />
-                      <Route path="logs" element={<LogsPage />} />
-                      <Route path="events" element={<EventsPage />} />
-                      <Route path="tools" element={<ToolsPage />} />
-                      <Route path="settings" element={<SettingsPage />} />
+                      <Route path="nodes" element={<NodesPage />} />
+                      <Route element={<NodeRequired />}>
+                        <Route index element={<OverviewPage />} />
+                        <Route path="projects" element={<ProjectsPage />} />
+                        <Route path="projects/:projectId" element={<ProjectDetailPage />} />
+                        <Route
+                          path="projects/:projectId/services/:serviceId"
+                          element={<ServiceDetailPage />}
+                        />
+                        <Route path="services" element={<ServicesPage />} />
+                        <Route path="logs" element={<LogsPage />} />
+                        <Route path="events" element={<EventsPage />} />
+                        <Route path="tools" element={<ToolsPage />} />
+                        <Route path="settings" element={<SettingsPage />} />
+                      </Route>
                       <Route path="*" element={<NotFoundPage />} />
                     </Route>
                   </Route>

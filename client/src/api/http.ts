@@ -41,10 +41,15 @@ function detailMessage(payload: unknown, status: number): string {
     : `Request failed (HTTP ${status}).`
 }
 
+/**
+ * `prefix` routes agent calls through the Central Manager: `/nodes/<node>/agent` + path.
+ * Central sessions authenticate with a bearer token, local ones with the agent API token.
+ */
 export function createHttpClient(
   session: Session,
   onUnauthorized: () => void,
   transport: Transport = (path, init) => fetch(`/api/v1${path}`, init),
+  prefix = '',
 ): HttpClient {
   return {
     async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -52,8 +57,11 @@ export function createHttpClient(
       Object.entries(options.query || {}).forEach(([key, value]) => {
         if (value !== undefined) query.set(key, String(value))
       })
-      const url = `${path}${query.size ? `?${query}` : ''}`
-      const headers: Record<string, string> = { 'X-USM-Client': 'ui', 'X-USM-Token': session.token }
+      const url = `${prefix}${path}${query.size ? `?${query}` : ''}`
+      const headers: Record<string, string> =
+        session.mode === 'central'
+          ? { Authorization: `Bearer ${session.token}` }
+          : { 'X-USM-Client': 'ui', 'X-USM-Token': session.token }
       if (options.body !== undefined) headers['Content-Type'] = 'application/json'
       if (options.rawBody !== undefined) headers['Content-Type'] = 'application/yaml'
       let response: Response

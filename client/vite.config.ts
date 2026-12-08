@@ -7,7 +7,9 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const proxy = {
     '/api': {
-      target: env.USM_API_TARGET || 'http://127.0.0.1:7420',
+      // Central Manager by default; set USM_API_TARGET=http://127.0.0.1:7420 to use one local agent
+      target: env.USM_API_TARGET || 'http://127.0.0.1:7400',
+      ws: true,
       changeOrigin: true,
     },
   }

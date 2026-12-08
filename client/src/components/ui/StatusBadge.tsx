@@ -1,8 +1,8 @@
 import { humanize } from '@/lib/format'
 
-const successStates = new Set(['HEALTHY', 'RUNNING', 'COMPLETED', 'CONNECTED', 'OK'])
-const warningStates = new Set(['BACKOFF', 'DEGRADED', 'UNHEALTHY', 'BLOCKED'])
-const infoStates = new Set(['STARTING', 'WAITING_DEPS', 'TRANSITIONING', 'STOPPING'])
+const successStates = new Set(['HEALTHY', 'RUNNING', 'COMPLETED', 'CONNECTED', 'OK', 'ONLINE'])
+const warningStates = new Set(['BACKOFF', 'DEGRADED', 'UNHEALTHY', 'BLOCKED', 'STALE'])
+const infoStates = new Set(['STARTING', 'WAITING_DEPS', 'TRANSITIONING', 'STOPPING', 'PREPARING'])
 
 export function StatusBadge({ state }: { state: string }) {
   const color = successStates.has(state)

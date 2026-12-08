@@ -1,16 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { useApi } from '@/features/login/AuthProvider'
+import { useApi, useAuth } from '@/features/login/AuthProvider'
 import { usePreferences } from '@/app/PreferencesProvider'
 import { errorMessage } from '@/lib/format'
 import type { ServiceRow } from '@/types/runtime'
 
 export function useWorkspace() {
-  const api = useApi()
+  // optional API: in central mode there is none until a node is selected
+  const { api } = useAuth()
   const { preferences } = usePreferences()
   return useQuery({
     queryKey: ['status'],
-    queryFn: ({ signal }) => api.system.status(signal),
+    queryFn: ({ signal }) => api!.system.status(signal),
+    enabled: !!api,
     refetchInterval: preferences.refreshSeconds * 1000,
   })
 }

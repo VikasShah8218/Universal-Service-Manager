@@ -8,7 +8,9 @@ import {
   LockKeyhole,
   Monitor,
   ShieldCheck,
+  Server,
   Terminal,
+  User,
 } from 'lucide-react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { useAuth } from './AuthProvider'
@@ -17,7 +19,10 @@ import { ErrorState } from '@/components/ui/Feedback'
 import { ApiError } from '@/api/http'
 
 export function LoginPage() {
-  const { session, login, enterDemo } = useAuth()
+  const { session, login, loginCentral, enterDemo } = useAuth()
+  const [method, setMethod] = useState<'central' | 'token'>('central')
+  const [username, setUsername] = useState('admin')
+  const [password, setPassword] = useState('')
   const [token, setToken] = useState('')
   const [remember, setRemember] = useState(false)
   const [visible, setVisible] = useState(false)
@@ -30,7 +35,27 @@ export function LoginPage() {
     requested?.startsWith('/') && !requested.startsWith('//') && !requested.startsWith('/login')
       ? requested
       : '/'
-  if (session) return <Navigate to={destination} replace />
+  if (session)
+    return (
+      <Navigate
+        to={session.mode === 'central' && destination === '/' ? '/nodes' : destination}
+        replace
+      />
+    )
+
+  async function submitCentral(event: FormEvent) {
+    event.preventDefault()
+    setPending(true)
+    setError(null)
+    try {
+      await loginCentral(username, password, remember)
+      navigate(destination === '/' ? '/nodes' : destination, { replace: true })
+    } catch (failure) {
+      setError(failure)
+    } finally {
+      setPending(false)
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -119,58 +144,154 @@ export function LoginPage() {
             <LockKeyhole className="size-6" />
           </div>
           <p className="mb-2 text-[10px] font-medium tracking-[.18em] text-muted uppercase">
-            Local workspace access
+            {method === 'central' ? 'Central Manager' : 'Local workspace access'}
           </p>
-          <h2 className="text-2xl font-semibold tracking-tight">Connect to your manager</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">
+            {method === 'central' ? 'Sign in to your fleet' : 'Connect to your manager'}
+          </h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">
-            Use your local API token to open the workspace.
+            {method === 'central'
+              ? 'Every connected server, its projects and services, in one place.'
+              : 'Use your local API token to open the workspace of this machine only.'}
           </p>
-          <form onSubmit={submit} className="mt-8">
-            <label htmlFor="api-token" className="field-label">
-              Manager API token
-            </label>
-            <div className="relative">
-              <KeyRound className="pointer-events-none absolute top-3 left-3 size-4 text-muted" />
-              <input
-                id="api-token"
-                type={visible ? 'text' : 'password'}
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-                placeholder="Paste your API token"
-                autoComplete="off"
-                spellCheck={false}
-                required
-                disabled={pending}
-                className="field pr-11 pl-10"
-              />
+          {method === 'central' ? (
+            <form onSubmit={submitCentral} className="mt-8 space-y-4">
+              <div>
+                <label htmlFor="username" className="field-label">
+                  Username
+                </label>
+                <div className="relative">
+                  <User className="pointer-events-none absolute top-3 left-3 size-4 text-muted" />
+                  <input
+                    id="username"
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    autoComplete="username"
+                    required
+                    disabled={pending}
+                    className="field pl-10"
+                  />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="password" className="field-label">
+                  Password
+                </label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute top-3 left-3 size-4 text-muted" />
+                  <input
+                    id="password"
+                    type={visible ? 'text' : 'password'}
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    autoComplete="current-password"
+                    required
+                    disabled={pending}
+                    className="field pr-11 pl-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setVisible(!visible)}
+                    aria-label={visible ? 'Hide password' : 'Show password'}
+                    className="absolute top-0 right-0 flex h-full w-10 items-center justify-center text-muted hover:text-primary"
+                  >
+                    {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
+                </div>
+                <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                  First start: the admin password is in{' '}
+                  <code className="rounded bg-card px-1 py-0.5">
+                    control_plane/data/initial-admin-password.txt
+                  </code>
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(event) => setRemember(event.target.checked)}
+                  className="accent-primary"
+                />
+                Keep me signed in in this tab
+              </label>
+              {error != null && <ErrorState error={error} />}
+              <Button type="submit" variant="primary" pending={pending} className="w-full py-3">
+                <Server /> Sign in <ArrowRight />
+              </Button>
               <button
                 type="button"
-                onClick={() => setVisible(!visible)}
-                aria-label={visible ? 'Hide token' : 'Show token'}
-                className="absolute top-0 right-0 flex h-full w-10 items-center justify-center text-muted hover:text-primary"
+                className="w-full text-center text-[11px] text-muted hover:text-primary"
+                onClick={() => {
+                  setMethod('token')
+                  setError(null)
+                }}
               >
-                {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                Use a local agent token instead
               </button>
-            </div>
-            <p className="mt-2 text-[11px] leading-relaxed text-muted">
-              Find it in{' '}
-              <code className="rounded bg-card px-1 py-0.5">service_manager/data/token</code> after
-              starting the manager.
-            </p>
-            <label className="mt-5 flex items-center gap-2 text-xs text-muted">
-              <input
-                type="checkbox"
-                checked={remember}
-                onChange={(event) => setRemember(event.target.checked)}
-                className="accent-primary"
-              />
-              Keep me connected in this tab
-            </label>
-            {error != null && <ErrorState error={error} />}
-            <Button type="submit" variant="primary" pending={pending} className="mt-6 w-full py-3">
-              Connect to workspace <ArrowRight />
-            </Button>
-          </form>
+            </form>
+          ) : (
+            <form onSubmit={submit} className="mt-8">
+              <label htmlFor="api-token" className="field-label">
+                Manager API token
+              </label>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute top-3 left-3 size-4 text-muted" />
+                <input
+                  id="api-token"
+                  type={visible ? 'text' : 'password'}
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                  placeholder="Paste your API token"
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  disabled={pending}
+                  className="field pr-11 pl-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setVisible(!visible)}
+                  aria-label={visible ? 'Hide token' : 'Show token'}
+                  className="absolute top-0 right-0 flex h-full w-10 items-center justify-center text-muted hover:text-primary"
+                >
+                  {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                Find it in{' '}
+                <code className="rounded bg-card px-1 py-0.5">service_manager/data/token</code>{' '}
+                after starting the manager.
+              </p>
+              <label className="mt-5 flex items-center gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(event) => setRemember(event.target.checked)}
+                  className="accent-primary"
+                />
+                Keep me connected in this tab
+              </label>
+              {error != null && <ErrorState error={error} />}
+              <Button
+                type="submit"
+                variant="primary"
+                pending={pending}
+                className="mt-6 w-full py-3"
+              >
+                Connect to workspace <ArrowRight />
+              </Button>
+              <button
+                type="button"
+                className="mt-3 w-full text-center text-[11px] text-muted hover:text-primary"
+                onClick={() => {
+                  setMethod('central')
+                  setError(null)
+                }}
+              >
+                Sign in to a Central Manager instead
+              </button>
+            </form>
+          )}
           <div className="my-7 flex items-center gap-3">
             <span className="h-px flex-1 bg-border/60" />
             <span className="text-[11px] text-muted">Just looking around?</span>

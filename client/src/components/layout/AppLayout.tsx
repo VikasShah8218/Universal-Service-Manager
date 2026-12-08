@@ -1,7 +1,17 @@
 import { useEffect, useState } from 'react'
-import { Clock, Layers, LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
-import { NavLink, Outlet, useLocation } from 'react-router'
-import { navigation } from './navigation'
+import {
+  Clock,
+  Layers,
+  LogOut,
+  Menu,
+  Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Server,
+} from 'lucide-react'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
+import { useQuery } from '@tanstack/react-query'
+import { centralNavigation, navigation as agentNavigation } from './navigation'
 import { usePreferences } from '@/app/PreferencesProvider'
 import { useAuth } from '@/features/login/AuthProvider'
 import { useWorkspace } from '@/hooks/useWorkspace'
@@ -10,7 +20,16 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 
 export function AppLayout() {
-  const { session, logout } = useAuth()
+  const { session, logout, central, node, selectNode } = useAuth()
+  const centralMode = session?.mode === 'central'
+  const navigation = centralMode ? [...centralNavigation, ...agentNavigation] : agentNavigation
+  const navigate = useNavigate()
+  const fleet = useQuery({
+    queryKey: ['central', 'nodes'],
+    queryFn: ({ signal }) => central!.nodes(signal),
+    enabled: !!central,
+    refetchInterval: 10_000,
+  })
   const { preferences, update } = usePreferences()
   const query = useWorkspace()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -41,7 +60,7 @@ export function AppLayout() {
         title={compact ? label : undefined}
         aria-label={label}
         className={({ isActive }) =>
-          `flex min-h-9 items-center gap-3 rounded-md px-3 py-2 text-[13px] transition-colors ${compact ? 'justify-center px-0' : ''} ${index === 5 ? 'mt-5' : ''} ${isActive ? 'bg-card text-primary' : 'text-foreground/75 hover:bg-card/60 hover:text-foreground'}`
+          `flex min-h-9 items-center gap-3 rounded-md px-3 py-2 text-[13px] transition-colors ${compact ? 'justify-center px-0' : ''} ${index === navigation.length - 2 ? 'mt-5' : ''} ${isActive ? 'bg-card text-primary' : 'text-foreground/75 hover:bg-card/60 hover:text-foreground'}`
         }
       >
         <Icon className="size-[17px] shrink-0" />
@@ -87,10 +106,18 @@ export function AppLayout() {
             <Monitor className="size-4 text-primary" />
             <div>
               <div className="text-xs font-medium">
-                {demo ? 'Demo workspace' : 'Local workspace'}
+                {demo
+                  ? 'Demo workspace'
+                  : centralMode
+                    ? node || 'No node selected'
+                    : 'Local workspace'}
               </div>
               <div className="mt-1 font-mono text-[9px] text-muted">
-                {demo ? 'SAMPLE DATA' : query.data?.platform.toUpperCase() || 'CONNECTING'}
+                {demo
+                  ? 'SAMPLE DATA'
+                  : centralMode && !node
+                    ? 'PICK A NODE'
+                    : query.data?.platform.toUpperCase() || 'CONNECTING'}
               </div>
             </div>
             <span
@@ -108,10 +135,18 @@ export function AppLayout() {
           {!collapsed && (
             <div className="border-t border-border/50 px-2 py-4 text-[10px] text-muted">
               <div className="flex items-center justify-between">
-                <span>{demo ? 'Sample environment' : 'Local manager'}</span>
+                <span>
+                  {demo ? 'Sample environment' : centralMode ? 'Central Manager' : 'Local manager'}
+                </span>
                 <span className="font-mono">{query.data ? `v${query.data.version}` : '—'}</span>
               </div>
-              <p className="mt-2">{demo ? 'Preview actions only' : 'API token protected'}</p>
+              <p className="mt-2">
+                {demo
+                  ? 'Preview actions only'
+                  : centralMode
+                    ? `Signed in as ${session?.user?.username}${session?.user?.isAdmin ? ' (admin)' : ' (read-only)'}`
+                    : 'API token protected'}
+              </p>
             </div>
           )}
           <Button
@@ -143,12 +178,37 @@ export function AppLayout() {
             />
             {demo
               ? 'Demo workspace'
-              : query.isError
-                ? 'Manager unavailable'
-                : query.isPending
-                  ? 'Connecting…'
-                  : 'Manager online'}
+              : centralMode && !node
+                ? 'Central Manager'
+                : query.isError
+                  ? 'Manager unavailable'
+                  : query.isPending
+                    ? 'Connecting…'
+                    : 'Manager online'}
           </span>
+          {centralMode && (
+            <label className="flex items-center gap-2 text-xs">
+              <Server className="size-3.5 text-muted" />
+              <span className="sr-only">Node</span>
+              <select
+                aria-label="Select node"
+                className="rounded-md border border-border bg-background/60 px-2 py-1 text-xs"
+                value={node || ''}
+                onChange={(event) => {
+                  const next = event.target.value || null
+                  selectNode(next)
+                  navigate(next ? '/' : '/nodes')
+                }}
+              >
+                <option value="">All nodes…</option>
+                {(fleet.data || []).map((n) => (
+                  <option key={n.id} value={n.name}>
+                    {n.name} {n.status === 'online' ? '●' : '○'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <span className="hidden text-xs text-muted sm:block">
             {query.data &&
               `${query.data.projects.reduce((total, project) => total + project.running, 0)} services running`}
