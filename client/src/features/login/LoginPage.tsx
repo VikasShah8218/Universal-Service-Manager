@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
   Eye,
@@ -28,7 +28,22 @@ export function LoginPage() {
   const [visible, setVisible] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  const [agentOnly, setAgentOnly] = useState(false)
   const navigate = useNavigate()
+
+  // A node agent has no /auth/login (404); a Central Manager answers 405 to GET.
+  useEffect(() => {
+    const ctrl = new AbortController()
+    fetch('/api/v1/auth/login', { signal: ctrl.signal })
+      .then((r) => {
+        if (r.status === 404) {
+          setAgentOnly(true)
+          setMethod('token')
+        }
+      })
+      .catch(() => {})
+    return () => ctrl.abort()
+  }, [])
   const location = useLocation()
   const requested = (location.state as { from?: string } | null)?.from
   const destination =
@@ -51,7 +66,10 @@ export function LoginPage() {
       await loginCentral(username, password, remember)
       navigate(destination === '/' ? '/nodes' : destination, { replace: true })
     } catch (failure) {
-      setError(failure)
+      if (failure instanceof ApiError && failure.status === 404) {
+        setAgentOnly(true)
+        setMethod('token')
+      } else setError(failure)
     } finally {
       setPending(false)
     }
@@ -231,6 +249,12 @@ export function LoginPage() {
             </form>
           ) : (
             <form onSubmit={submit} className="mt-8">
+              {agentOnly && (
+                <p className="mb-4 rounded-lg border border-primary/25 bg-primary/10 px-3 py-2 text-[11px] leading-relaxed">
+                  This address is a node agent, not a Central Manager. Sign in with the agent&apos;s
+                  API token.
+                </p>
+              )}
               <label htmlFor="api-token" className="field-label">
                 Manager API token
               </label>
@@ -259,8 +283,9 @@ export function LoginPage() {
               </div>
               <p className="mt-2 text-[11px] leading-relaxed text-muted">
                 Find it in{' '}
-                <code className="rounded bg-card px-1 py-0.5">service_manager/data/token</code>{' '}
-                after starting the manager.
+                <code className="rounded bg-card px-1 py-0.5">&lt;DATA_DIR&gt;/token</code> on the
+                node (default{' '}
+                <code className="rounded bg-card px-1 py-0.5">service_manager/data/token</code>).
               </p>
               <label className="mt-5 flex items-center gap-2 text-xs text-muted">
                 <input
@@ -280,16 +305,18 @@ export function LoginPage() {
               >
                 Connect to workspace <ArrowRight />
               </Button>
-              <button
-                type="button"
-                className="mt-3 w-full text-center text-[11px] text-muted hover:text-primary"
-                onClick={() => {
-                  setMethod('central')
-                  setError(null)
-                }}
-              >
-                Sign in to a Central Manager instead
-              </button>
+              {!agentOnly && (
+                <button
+                  type="button"
+                  className="mt-3 w-full text-center text-[11px] text-muted hover:text-primary"
+                  onClick={() => {
+                    setMethod('central')
+                    setError(null)
+                  }}
+                >
+                  Sign in to a Central Manager instead
+                </button>
+              )}
             </form>
           )}
           <div className="my-7 flex items-center gap-3">
