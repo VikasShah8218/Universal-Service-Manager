@@ -266,12 +266,14 @@ def cmd_trains(c: Client, a) -> None:
 # --------------------------------------------------------------------------- central manager
 
 
-def _central_request(http: httpx.Client, method: str, path: str, **kw):
+def _central_request(http: httpx.Client, method: str, path: str, *, login: bool = False, **kw):
     try:
         r = http.request(method, path, **kw)
     except httpx.ConnectError:
         raise CliError(f"cannot reach the Central Manager at {http.base_url}") from None
     if r.status_code == 401:
+        if login:
+            raise CliError("wrong username or password")
         raise CliError("central session expired: run usm login again")
     if r.status_code >= 400:
         try:
@@ -287,7 +289,8 @@ def cmd_login(_c, a) -> None:
     user = a.user or input("username: ")
     password = os.environ.get("USM_PASSWORD") or getpass.getpass(f"password for {user}@{server}: ")
     with httpx.Client(base_url=server, timeout=20, trust_env=False) as http:
-        data = _central_request(http, "POST", "/api/v1/auth/login", json={"username": user, "password": password})
+        data = _central_request(http, "POST", "/api/v1/auth/login", login=True,
+                                json={"username": user, "password": password})
     save_login({"server": server, "token": data["token"], "username": user, "expires_at": data["expires_at"]})
     print(f"logged in to {server} as {user}" + (" (admin)" if data["user"]["is_admin"] else " (read-only)"))
 

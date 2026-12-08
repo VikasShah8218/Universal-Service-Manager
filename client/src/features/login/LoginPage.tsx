@@ -31,12 +31,13 @@ export function LoginPage() {
   const [agentOnly, setAgentOnly] = useState(false)
   const navigate = useNavigate()
 
-  // A node agent has no /auth/login (404); a Central Manager answers 405 to GET.
+  // The Central Manager's health says {"service": "USM Central Manager"}; a node agent's does not.
   useEffect(() => {
     const ctrl = new AbortController()
-    fetch('/api/v1/auth/login', { signal: ctrl.signal })
-      .then((r) => {
-        if (r.status === 404) {
+    fetch('/api/v1/health', { signal: ctrl.signal })
+      .then(async (r) => {
+        const body = (await r.json().catch(() => null)) as { service?: string } | null
+        if (r.ok && body && !body.service?.includes('Central')) {
           setAgentOnly(true)
           setMethod('token')
         }
@@ -305,18 +306,17 @@ export function LoginPage() {
               >
                 Connect to workspace <ArrowRight />
               </Button>
-              {!agentOnly && (
-                <button
-                  type="button"
-                  className="mt-3 w-full text-center text-[11px] text-muted hover:text-primary"
-                  onClick={() => {
-                    setMethod('central')
-                    setError(null)
-                  }}
-                >
-                  Sign in to a Central Manager instead
-                </button>
-              )}
+              <button
+                type="button"
+                className="mt-3 w-full text-center text-[11px] text-muted hover:text-primary"
+                onClick={() => {
+                  setMethod('central')
+                  setAgentOnly(false)
+                  setError(null)
+                }}
+              >
+                Sign in to a Central Manager instead
+              </button>
             </form>
           )}
           <div className="my-7 flex items-center gap-3">
